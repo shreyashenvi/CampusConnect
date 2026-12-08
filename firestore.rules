@@ -1,0 +1,91 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function uid() {
+      return request.auth.uid;
+    }
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(uid()));
+    }
+    function role() {
+      return isSignedIn() ? userDoc().data.role : null;
+    }
+    function isAdmin() {
+      return isSignedIn() && role() == 'admin';
+    }
+    function isRecruiter() {
+      return isSignedIn() && role() == 'recruiter';
+    }
+    function isStudent() {
+      return isSignedIn() && role() == 'student';
+    }
+
+    // ---------- USERS ----------
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      // Users create their own profile on sign up. Role may be set only at
+      // creation time and can never be escalated to admin from the client.
+      allow create: if isSignedIn() && userId == uid()
+                    && request.resource.data.role in ['student', 'recruiter']
+                    && request.resource.data.uid == uid();
+      allow update: if isSignedIn() && userId == uid()
+                    && request.resource.data.role == resource.data.role
+                    || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // ---------- INTERNSHIPS ----------
+    match /internships/{internshipId} {
+      allow read: if true;
+      allow create: if isRecruiter() && request.resource.data.recruiterId == uid()
+                    && request.resource.data.verificationStatus == 'pending';
+      allow update: if isAdmin()
+                    || (isRecruiter() && resource.data.recruiterId == uid()
+                        // recruiters editing their own listing cannot self-verify
+                        && request.resource.data.verificationStatus == resource.data.verificationStatus);
+      allow delete: if isAdmin() || (isRecruiter() && resource.data.recruiterId == uid());
+    }
+
+    // ---------- APPLICATIONS ----------
+    match /applications/{applicationId} {
+      allow read: if isAdmin()
+                  || (isStudent() && resource.data.studentId == uid())
+                  || (isRecruiter() && resource.data.recruiterId == uid());
+      allow create: if isStudent() && request.resource.data.studentId == uid();
+      allow update: if isAdmin()
+                    || (isRecruiter() && resource.data.recruiterId == uid())
+                    || (isStudent() && resource.data.studentId == uid());
+      allow delete: if isAdmin() || (isStudent() && resource.data.studentId == uid());
+    }
+
+    // ---------- SAVED ITEMS ----------
+    match /savedItems/{itemId} {
+      allow read, create, delete: if isStudent() && request.resource.data.studentId == uid();
+      allow read: if isAdmin();
+    }
+
+    // ---------- REPORTS ----------
+    match /reports/{reportId} {
+      allow create: if isSignedIn() && request.resource.data.reporterId == uid();
+      allow read, update: if isAdmin();
+    }
+
+    // ---------- MESSAGES ----------
+    match /messages/{messageId} {
+      allow read: if isSignedIn() &&
+                  (resource.data.senderId == uid() || resource.data.receiverId == uid());
+      allow create: if isSignedIn() && request.resource.data.senderId == uid();
+    }
+
+    // ---------- NOTIFICATIONS ----------
+    match /notifications/{notificationId} {
+      allow read, update: if isSignedIn() && resource.data.userId == uid();
+      allow create: if isSignedIn();
+    }
+  }
+}
